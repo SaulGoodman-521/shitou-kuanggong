@@ -43,7 +43,9 @@
       <p>老矿工 <b>石头爷</b> 守着绞盘，抓钩在地下来回摆动。</p>
       <p>看准时机放钩，在 <b>60 秒</b> 内凑够目标金额就能进入下一关。<br>大金块值钱但很沉，石头又重又不值钱，神秘袋里什么都可能有。</p>
       <p><span class="keys">↓ / 空格 / 点击</span> 放钩　<span class="keys">↑ / 点炸药</span> 炸掉抓到的东西　<span class="keys">P</span> 暂停　<span class="keys">M</span> 音乐开关</p>
+      <button id="btnContinue" style="display:none"></button>
       <button id="btnStart">开始挖矿</button>
+      <p id="bestLine" style="display:none;font-size:16px;margin-top:10px"></p>
     </div>
   </div>
 
@@ -188,6 +190,35 @@ const TYPES = {
 let G;
 function newGame() { G = { level: 1, money: 0, target: 650, dynamite: 0, perks: {}, nextPerks: {} }; dispMoney = 0; }
 function targetFor(lv) { let t = 650; for (let i = 2; i <= lv; i++) t += 500 + 230 * (i - 1); return t; }
+
+// ================= 存档（只在关卡之间存，关卡进行中不存） =================
+const SAVE_KEY = 'zzkd_save', BEST_KEY = 'zzkd_best', SAVE_VER = 1;
+const PERK_IDS = ['strength', 'clover', 'stoneBook', 'polish'];
+function store(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+function fetchJSON(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
+// phase 'level'：开局快照（中途刷新会回到本关开头）；phase 'shop'：进杂货铺时，连货单一起存，防止刷新重随
+function saveGame(phase) {
+  const s = { v: SAVE_VER, phase, level: G.level, money: G.money, dynamite: G.dynamite, savedAt: Date.now() };
+  if (phase === 'level') s.perks = { ...G.perks };
+  else { s.nextPerks = { ...G.nextPerks }; s.shop = shopOffer.map(o => ({ id: o.id, price: o.price, bought: o.bought })); }
+  store(SAVE_KEY, s);
+}
+function loadGame() {
+  const s = fetchJSON(SAVE_KEY);
+  if (!s || typeof s !== 'object' || s.v !== SAVE_VER) return null;
+  const nat = n => Number.isInteger(n) && n >= 0;
+  const perksOk = p => !!p && typeof p === 'object' && Object.keys(p).every(k => PERK_IDS.includes(k));
+  if (!nat(s.level) || s.level < 1 || !nat(s.money) || !nat(s.dynamite)) return null;
+  if (s.phase === 'level') return perksOk(s.perks) ? s : null;
+  if (s.phase === 'shop') {
+    const shopOk = Array.isArray(s.shop) && s.shop.length > 0 && s.shop.every(o => o && SHOP.some(x => x.id === o.id) && nat(o.price));
+    return perksOk(s.nextPerks) && shopOk ? s : null;
+  }
+  return null;
+}
+function clearSave() { store(SAVE_KEY, null); }
+function loadBest() { const b = fetchJSON(BEST_KEY); return b && Number.isInteger(b.level) && Number.isInteger(b.money) ? b : null; }
+function saveBest() { const b = loadBest() || { level: 0, money: 0 }; store(BEST_KEY, { level: Math.max(b.level, G.level), money: Math.max(b.money, G.money) }); }
 
 function blobPts(r, n, jag) {
   const pts = [], off = rnd(0, 6.28);
@@ -431,6 +462,7 @@ function drawSurfaceProps(g) {
 function startLevel() {
   G.perks = G.nextPerks; G.nextPerks = {};
   G.target = targetFor(G.level);
+  saveGame('level');
   genLevel();
   hook = { ang: 0, dir: 1, len: 26, state: 'swing', item: null, open: .6 };
   particles = []; floats = []; timeLeft = 60; levelMoney = 0; lastTickSec = 99; shake = 0;
@@ -538,12 +570,15 @@ function endLevel() {
   state = 'levelEnd';
   const ok = G.money >= G.target;
   if (ok) sfx.win(); else { sfx.lose(); musicStop(); }
+  saveBest();
   $('leTitle').textContent = ok ? `第 ${G.level} 关 完成！` : '时间到，任务失败';
   $('leText').innerHTML = ok
     ? `本关收获 <b>$${levelMoney}</b><br>总金额 <b>$${G.money}</b>（目标 $${G.target}）`
     : `总金额 <b>$${G.money}</b>，离目标 $${G.target} 还差 $${G.target - G.money}。<br>你坚持到了第 <b>${G.level}</b> 关。`;
   $('leBtn').textContent = ok ? '去杂货铺 ▶' : '再来一局';
-  $('leBtn').onclick = ok ? openShop : () => { newGame(); startLevel(); music.step = 0; musicStart(); };
+  // 过关立刻生成并存好商店，避免在结算界面刷新丢掉本关收获；失败则删档（肉鸽规则）
+  if (ok) prepareShop(); else clearSave();
+  $('leBtn').onclick = ok ? renderShop : () => { newGame(); startLevel(); music.step = 0; musicStart(); };
   setTimeout(() => show('levelEnd'), 500);
 }
 
@@ -588,20 +623,27 @@ const SHOP = [
   { id: 'stoneBook',nm: '石头图鉴', ds: '下一关石头价值 ×4', price: () => rnd(10, 40) },
   { id: 'polish',   nm: '钻石抛光剂', ds: '下一关钻石价值 ×1.5', price: lv => rnd(150, 400) + lv * 15 },
 ];
-function openShop() {
+let shopOffer = [];
+function prepareShop() {
   G.level++;
   const offer = SHOP.filter(() => Math.random() < .7);
   if (!offer.length) offer.push(SHOP[0]);
+  shopOffer = offer.map(s => ({ id: s.id, price: Math.round(s.price(G.level)), bought: false }));
+  saveGame('shop');
+}
+function renderShop() {
   const box = $('shopItems'); box.innerHTML = '';
-  offer.forEach(s => {
-    const price = Math.round(s.price(G.level));
+  shopOffer.forEach(o => {
+    const s = SHOP.find(x => x.id === o.id), price = o.price;
     const el = document.createElement('div'); el.className = 'card';
     el.innerHTML = `<img src="${ICONS[s.id]}"><div class="nm">${s.nm}</div><div class="ds">${s.ds}</div><button>$${price}</button>`;
     const b = el.querySelector('button');
+    if (o.bought) { b.disabled = true; b.textContent = '已购买'; }
     b.onclick = () => {
       if (G.money < price) { beep(150, .2, 'square', .05); b.animate([{ transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'none' }], 200); return; }
       G.money -= price; dispMoney = G.money; sfx.coin();
       if (s.id === 'dynamite') G.dynamite++; else G.nextPerks[s.id] = true;
+      o.bought = true; saveGame('shop');
       b.disabled = true; b.textContent = '已购买'; refreshShop();
     };
     box.appendChild(el);
@@ -868,11 +910,37 @@ cv.addEventListener('pointerdown', e => {
   else if (x > DYN.x - 10 && x < DYN.x + DYN.w && y > DYN.y - 10 && y < DYN.y + DYN.h) useDynamite();
   else fire();
 });
-$('btnStart').onclick = () => { newGame(); startLevel(); music.step = 0; musicStart(); };
+$('btnStart').onclick = () => {
+  const s = loadGame();
+  if (s && !confirm(`已有存档（第 ${s.level} 关 · $${s.money}），开始新游戏会覆盖它，确定吗？`)) return;
+  newGame(); startLevel(); music.step = 0; musicStart();
+};
+$('btnContinue').onclick = () => {
+  const s = loadGame();
+  if (!s) return refreshStartPanel();
+  newGame();
+  Object.assign(G, { level: s.level, money: s.money, dynamite: s.dynamite }); dispMoney = G.money;
+  music.step = 0; musicStart();
+  if (s.phase === 'shop') {
+    G.nextPerks = { ...s.nextPerks }; G.target = targetFor(G.level);
+    shopOffer = s.shop.map(o => ({ id: o.id, price: o.price, bought: !!o.bought }));
+    renderShop();
+  } else { G.nextPerks = { ...s.perks }; startLevel(); }
+};
 $('btnNext').onclick = startLevel;
+function refreshStartPanel() {
+  const s = loadGame(), b = loadBest(), cont = $('btnContinue');
+  cont.style.display = s ? '' : 'none';
+  if (s) cont.textContent = `继续挖矿（${s.phase === 'shop' ? '杂货铺 · ' : ''}第 ${s.level} 关 · $${s.money}）`;
+  $('btnStart').textContent = s ? '新游戏' : '开始挖矿';
+  $('bestLine').style.display = b && b.level ? '' : 'none';
+  if (b) $('bestLine').innerHTML = `最好成绩：第 <b>${b.level}</b> 关 · <b>$${b.money}</b>`;
+}
+// 切到后台自动暂停，免得回来时间已经跑完
+document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') { state = 'pause'; musicStop(); } });
 
 // ================= 主循环 =================
-state = 'menu'; newGame(); items = []; makeBackground();
+state = 'menu'; newGame(); items = []; makeBackground(); refreshStartPanel();
 let last = performance.now();
 function loop(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now;
