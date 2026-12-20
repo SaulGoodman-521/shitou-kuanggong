@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>抓抓矿洞</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='%23a8693a' stroke='%235a3214' stroke-width='4'/%3E%3Cpath d='M32 4v16' stroke='%232b1a0e' stroke-width='3'/%3E%3Cpath d='M17 47l6-9 11-2 9 4 5 8-5 8-13 1-9-3z' fill='%23ffc21a' stroke='%232b1a0e' stroke-width='2.5' stroke-linejoin='round'/%3E%3Cpath d='M23 45l5-4h6' fill='none' stroke='%23fff2a0' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M30 23q-11 4-9 15l3-1q-1-7 7-10zM34 23q11 4 9 15l-3-1q1-7-7-10z' fill='%23b4bac4' stroke='%232b1a0e' stroke-width='2' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='22' r='4.5' fill='%23e84a2a' stroke='%232b1a0e' stroke-width='2'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#5a3214">
 <style>
   html,body{margin:0;height:100%;background:#1b1410;overflow:hidden;font-family:"Microsoft YaHei","PingFang SC",sans-serif;user-select:none}
   #wrap{position:absolute;left:50%;top:50%;transform-origin:center}
@@ -31,6 +33,9 @@
   .card .nm{font-size:19px;font-weight:bold;margin:2px 0}
   .card .ds{font-size:13px;min-height:36px;color:#6a4a20;line-height:1.4}
   .card button{font-size:18px;padding:5px 16px;margin:8px 0 2px}
+  .card{position:relative}
+  .kn{position:absolute;left:6px;top:6px;width:22px;height:22px;line-height:22px;border-radius:6px;background:#5a3214;color:#ffe9a0;font-size:14px;font-weight:bold}
+  .kh{font-size:14px;opacity:.7;margin-left:6px}
 </style>
 </head>
 <body>
@@ -62,7 +67,8 @@
       <h2>老锈杂货铺</h2>
       <p>当前金钱 <b id="shopMoney"></b>　下一关目标 <b id="shopTarget"></b></p>
       <div id="shopItems"></div>
-      <button id="btnNext">下一关 ▶</button>
+      <button id="btnNext">下一关 ▶<span class="kh">回车</span></button>
+      <p style="font-size:15px;margin:2px">按数字键 <span class="keys">1~5</span> 购买对应商品</p>
     </div>
   </div>
 </div>
@@ -189,7 +195,9 @@ const TYPES = {
 
 let G;
 function newGame() { G = { level: 1, money: 0, target: 650, dynamite: 0, perks: {}, nextPerks: {} }; dispMoney = 0; }
-function targetFor(lv) { let t = 650; for (let i = 2; i <= lv; i++) t += 500 + 230 * (i - 1); return t; }
+// 每关新增目标：前 10 关不变，之后增长放缓（地图价值在后期封顶，原曲线会让后期几乎无法过关）
+const targetInc = i => i <= 10 ? 500 + 230 * (i - 1) : 2570 + 110 * (i - 10);
+function targetFor(lv) { let t = 650; for (let i = 2; i <= lv; i++) t += targetInc(i); return t; }
 
 // ================= 存档（只在关卡之间存，关卡进行中不存） =================
 const SAVE_KEY = 'zzkd_save', BEST_KEY = 'zzkd_best', SAVE_VER = 1;
@@ -232,16 +240,19 @@ let items, hook, particles, floats, timeLeft, state, bgCanvas, levelMoney, lastT
 function genLevel() {
   items = [];
   const lv = G.level;
+  // 按顺序摆放：值钱的先放，石头最后放，地图挤满时放不下的是石头而不是金子
   const counts = {
-    goldS: 4 + Math.min(lv, 4), goldM: 3 + Math.floor(lv / 2), goldL: 1 + Math.floor(lv / 3),
-    stoneS: 3 + Math.floor(lv / 2), stoneL: 2 + Math.floor(lv / 2),
-    gem: lv >= 2 ? Math.min(1 + Math.floor((lv - 2) / 2), 4) : 0,
+    goldL: Math.min(1 + Math.floor(lv / 3), 6),
+    gem: lv >= 2 ? Math.min(1 + Math.floor((lv - 2) / 2), 4) + (lv > 10 ? Math.min(Math.floor((lv - 10) / 3), 5) : 0) : 0,
+    goldM: Math.min(3 + Math.floor(lv / 2), 12), goldS: 4 + Math.min(lv, 4),
     bag: 2 + (lv % 3 === 0 ? 1 : 0),
-    mole: lv >= 3 ? Math.min(lv - 2, 4) : 0,
+    mole: lv >= 3 ? Math.min(lv - 2, lv > 10 ? 6 : 4) : 0,
     skull: lv >= 2 ? 1 : 0,
+    stoneL: Math.min(2 + Math.floor(lv / 2), 6), stoneS: Math.min(3 + Math.floor(lv / 2), 8),
   };
   for (const [t, n] of Object.entries(counts)) for (let i = 0; i < n; i++) place(t);
-  items.filter(it => it.type === 'mole').forEach(m => { if (Math.random() < .4) Object.assign(m, { type: 'moleGem', value: TYPES.moleGem.value }); });
+  const moleGemRate = lv > 10 ? Math.min(.4 + (lv - 10) * .02, .65) : .4;
+  items.filter(it => it.type === 'mole').forEach(m => { if (Math.random() < moleGemRate) Object.assign(m, { type: 'moleGem', value: TYPES.moleGem.value }); });
   items.forEach(makeSprite);
   makeBackground();
 }
@@ -575,7 +586,7 @@ function endLevel() {
   $('leText').innerHTML = ok
     ? `本关收获 <b>$${levelMoney}</b><br>总金额 <b>$${G.money}</b>（目标 $${G.target}）`
     : `总金额 <b>$${G.money}</b>，离目标 $${G.target} 还差 $${G.target - G.money}。<br>你坚持到了第 <b>${G.level}</b> 关。`;
-  $('leBtn').textContent = ok ? '去杂货铺 ▶' : '再来一局';
+  $('leBtn').innerHTML = (ok ? '去杂货铺 ▶' : '再来一局') + '<span class="kh">回车</span>';
   // 过关立刻生成并存好商店，避免在结算界面刷新丢掉本关收获；失败则删档（肉鸽规则）
   if (ok) prepareShop(); else clearSave();
   $('leBtn').onclick = ok ? renderShop : () => { newGame(); startLevel(); music.step = 0; musicStart(); };
@@ -617,26 +628,26 @@ const ICONS = {
   }),
 };
 const SHOP = [
-  { id: 'dynamite', nm: '炸药', ds: '抓到没用的东西时按 ↑ 炸掉，立刻收回', price: lv => rnd(20, 60) + lv * 12 },
-  { id: 'strength', nm: '大力水', ds: '下一关收钩速度大幅提升', price: () => rnd(80, 300) },
-  { id: 'clover',   nm: '幸运草', ds: '下一关神秘袋开出更好的东西', price: lv => rnd(30, 140) + lv * 10 },
-  { id: 'stoneBook',nm: '石头图鉴', ds: '下一关石头价值 ×4', price: () => rnd(10, 40) },
-  { id: 'polish',   nm: '钻石抛光剂', ds: '下一关钻石价值 ×1.5', price: lv => rnd(150, 400) + lv * 15 },
+  { id: 'dynamite', nm: '炸药', ds: '抓到没用的东西时按 ↑ 炸掉，立刻收回', price: lv => rnd(15, 40) + lv * 5, odds: .7 },
+  { id: 'strength', nm: '大力水', ds: '下一关收钩速度大幅提升', price: lv => rnd(50, 150) + lv * 3, odds: .85 },
+  { id: 'clover',   nm: '幸运草', ds: '下一关神秘袋开出更好的东西', price: lv => rnd(20, 80) + lv * 5, odds: .7 },
+  { id: 'stoneBook',nm: '石头图鉴', ds: '下一关石头价值 ×4', price: () => rnd(8, 25), odds: .7 },
+  { id: 'polish',   nm: '钻石抛光剂', ds: '下一关钻石价值 ×1.5', price: lv => rnd(60, 160) + lv * 6, odds: .85 },
 ];
 let shopOffer = [];
 function prepareShop() {
   G.level++;
-  const offer = SHOP.filter(() => Math.random() < .7);
+  const offer = SHOP.filter(s => Math.random() < s.odds);
   if (!offer.length) offer.push(SHOP[0]);
   shopOffer = offer.map(s => ({ id: s.id, price: Math.round(s.price(G.level)), bought: false }));
   saveGame('shop');
 }
 function renderShop() {
   const box = $('shopItems'); box.innerHTML = '';
-  shopOffer.forEach(o => {
+  shopOffer.forEach((o, i) => {
     const s = SHOP.find(x => x.id === o.id), price = o.price;
     const el = document.createElement('div'); el.className = 'card';
-    el.innerHTML = `<img src="${ICONS[s.id]}"><div class="nm">${s.nm}</div><div class="ds">${s.ds}</div><button>$${price}</button>`;
+    el.innerHTML = `<span class="kn">${i + 1}</span><img src="${ICONS[s.id]}"><div class="nm">${s.nm}</div><div class="ds">${s.ds}</div><button>$${price}</button>`;
     const b = el.querySelector('button');
     if (o.bought) { b.disabled = true; b.textContent = '已购买'; }
     b.onclick = () => {
@@ -896,7 +907,24 @@ function drawIntro() {
 }
 
 // ================= 输入 =================
+// 面板快捷键：回车 = 面板主按钮；杂货铺里数字键 1~5 购买对应商品
+const panelOn = id => $(id).classList.contains('show');
+function panelKey(e) {
+  if (e.repeat) return false;
+  if (e.key === 'Enter') {
+    const btn = panelOn('start') ? ($('btnContinue').style.display !== 'none' ? $('btnContinue') : $('btnStart'))
+      : panelOn('levelEnd') ? $('leBtn') : panelOn('shop') ? $('btnNext') : null;
+    if (btn) { e.preventDefault(); btn.click(); return true; }
+  }
+  if (panelOn('shop') && /^[1-9]$/.test(e.key)) {
+    const b = $('shopItems').querySelectorAll('.card button')[+e.key - 1];
+    if (b && !b.disabled) b.click();
+    return true;
+  }
+  return false;
+}
 addEventListener('keydown', e => {
+  if (panelKey(e)) return;
   if (['ArrowDown', ' ', 'ArrowUp'].includes(e.key)) e.preventDefault();
   if (e.key === 'ArrowDown' || e.key === ' ') fire();
   else if (e.key === 'ArrowUp') useDynamite();
@@ -931,8 +959,9 @@ $('btnNext').onclick = startLevel;
 function refreshStartPanel() {
   const s = loadGame(), b = loadBest(), cont = $('btnContinue');
   cont.style.display = s ? '' : 'none';
-  if (s) cont.textContent = `继续挖矿（${s.phase === 'shop' ? '杂货铺 · ' : ''}第 ${s.level} 关 · $${s.money}）`;
-  $('btnStart').textContent = s ? '新游戏' : '开始挖矿';
+  const kh = '<span class="kh">回车</span>';
+  if (s) cont.innerHTML = `继续挖矿（${s.phase === 'shop' ? '杂货铺 · ' : ''}第 ${s.level} 关 · $${s.money}）${kh}`;
+  $('btnStart').innerHTML = s ? '新游戏' : '开始挖矿' + kh;
   $('bestLine').style.display = b && b.level ? '' : 'none';
   if (b) $('bestLine').innerHTML = `最好成绩：第 <b>${b.level}</b> 关 · <b>$${b.money}</b>`;
 }
